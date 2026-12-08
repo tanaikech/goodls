@@ -13,10 +13,7 @@ import (
 	"strings"
 	"time"
 
-	getfilelist "github.com/tanaikech/go-getfilelist"
 	"golang.org/x/sync/errgroup"
-	drive "google.golang.org/api/drive/v3"
-	"google.golang.org/api/option"
 )
 
 const (
@@ -29,7 +26,7 @@ func mime2ext(mime string) string {
 }
 
 // downloadFileByAPIKey : Download file using API key.
-func (p *Para) downloadFileByAPIKey(file *drive.File) error {
+func (p *Para) downloadFileByAPIKey(file *DriveFile) error {
 	u, err := url.Parse(driveAPI)
 	if err != nil {
 		return err
@@ -85,7 +82,7 @@ func (p *Para) downloadFileByAPIKey(file *drive.File) error {
 }
 
 // makeFileByCondition : Make file by condition.
-func (p *Para) makeFileByCondition(file *drive.File) error {
+func (p *Para) makeFileByCondition(file *DriveFile) error {
 	targetPath := filepath.Join(file.WebContentLink, file.Name)
 
 	var remoteTime time.Time
@@ -143,7 +140,7 @@ func (p *Para) makeDirByCondition(dir string) error {
 }
 
 // initDownload : Download files concurrently by Drive API using API key.
-func (p *Para) initDownload(fileList *getfilelist.FileListDl) error {
+func (p *Para) initDownload(fileList *FileListDl) error {
 	if !p.Disp && !p.MCPMode {
 		fmt.Fprintf(os.Stderr, "Download files from a folder '%s'.\n", fileList.SearchedFolder.Name)
 		fmt.Fprintf(os.Stderr, "There are %d files and %d folders in the folder.\n", fileList.TotalNumberOfFiles, fileList.TotalNumberOfFolders-1)
@@ -156,7 +153,7 @@ func (p *Para) initDownload(fileList *getfilelist.FileListDl) error {
 	}
 
 	type downloadJob struct {
-		file *drive.File
+		file *DriveFile
 		path string
 	}
 	var jobs []downloadJob
@@ -220,7 +217,7 @@ func extToMime(ext string) string {
 }
 
 // dupChkFoldersFiles : Check duplication of folder names and filenames.
-func (p *Para) dupChkFoldersFiles(fileList *getfilelist.FileListDl) {
+func (p *Para) dupChkFoldersFiles(fileList *FileListDl) {
 	dupChk1 := map[string]bool{}
 	cnt1 := 2
 	for i, folderName := range fileList.FolderTree.Names {
@@ -280,21 +277,8 @@ func (p *Para) dupChkFoldersFiles(fileList *getfilelist.FileListDl) {
 
 // getFilesFromFolder: This method is the main method for downloading all files in a shared folder.
 func (p *Para) getFilesFromFolder() error {
-	opts := []option.ClientOption{option.WithAPIKey(p.APIKey)}
-	if p.Proxy != "" {
-		opts = append(opts, option.WithHTTPClient(p.getHTTPClient()))
-	}
-	srv, err := drive.NewService(context.Background(), opts...)
-	if err != nil {
-		return err
-	}
-	fileList, err := func() (*getfilelist.FileListDl, error) {
-		// go-getfilelist uses SupportsAllDrives internally, covering Shared Drives
-		if len(p.InputtedMimeType) > 0 {
-			return getfilelist.Folder(p.SearchID).MimeType(p.InputtedMimeType).Do(srv)
-		}
-		return getfilelist.Folder(p.SearchID).Do(srv)
-	}()
+	client := p.getHTTPClient()
+	fileList, err := getDriveFileList(client, p.APIKey, p.SearchID, p.InputtedMimeType)
 	if err != nil {
 		return err
 	}

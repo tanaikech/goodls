@@ -69,7 +69,7 @@ func handleMCPRequest(out *os.File, req MCPRequest) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "goodls",
-				"version": "3.4.0",
+				"version": "3.4.1",
 			},
 		})
 	case "ping":

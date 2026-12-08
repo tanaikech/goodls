@@ -840,7 +840,7 @@ func createHelp() *cli.App {
 		Name:    appname,
 		Authors: []*cli.Author{{Name: "tanaike [ https://github.com/tanaikech/" + appname + " ] ", Email: "tanaike@hotmail.com"}},
 		Usage:   "Download shared files on Google Drive.",
-		Version: "3.4.0",
+		Version: "3.4.1",
 		Commands: []*cli.Command{
 			{
 				Name:  "mcp",

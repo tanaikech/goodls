@@ -1,7 +1,6 @@
 package goodls
 
 import (
-	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
@@ -16,10 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	drive "google.golang.org/api/drive/v3"
-	"google.golang.org/api/googleapi"
-	"google.golang.org/api/option"
 )
 
 // valResumableDownload : Structure for resumable download
@@ -31,7 +26,7 @@ type valResumableDownload struct {
 // dlParams : Parameters for downloading
 type dlParams struct {
 	CurrentFileSize int64
-	DownloadFile    *drive.File
+	DownloadFile    *DriveFile
 	OutMimeType     string
 	Range           string
 	Start           int64
@@ -39,7 +34,7 @@ type dlParams struct {
 }
 
 // getFileInfFromP : Retrieve file information from *Para.
-func (p *Para) getFileInfFromP() (*drive.File, error) {
+func (p *Para) getFileInfFromP() (*DriveFile, error) {
 	v := &valResumableDownload{
 		Para: *p,
 	}
@@ -192,16 +187,8 @@ func (v *valResumableDownload) resDownloadFileByAPIKey() (*http.Response, error)
 
 // getFileInf : Retrieve file infomation using Drive API.
 func (v *valResumableDownload) getFileInf() error {
-	opts := []option.ClientOption{option.WithAPIKey(v.Para.APIKey)}
-	if v.Para.Proxy != "" {
-		opts = append(opts, option.WithHTTPClient(v.Para.getHTTPClient()))
-	}
-	srv, err := drive.NewService(context.Background(), opts...)
-	if err != nil {
-		return err
-	}
-	fields := []googleapi.Field{"createdTime,id,md5Checksum,mimeType,modifiedTime,name,owners,parents,shared,size,webContentLink,webViewLink"}
-	res, err := srv.Files.Get(v.ID).Fields(fields...).SupportsAllDrives(true).Do()
+	client := v.Para.getHTTPClient()
+	res, err := getDriveFileInf(client, v.Para.APIKey, v.ID, driveFileInfFields)
 	if err != nil {
 		return err
 	}

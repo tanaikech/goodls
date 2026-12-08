@@ -254,6 +254,12 @@ If you have any questions and commissions for me, feel free to tell me.
 
 # Update History
 
+- **v3.4.1 (December 08, 2026)**
+  1. **Zero-SDK Drive v3 REST Client**: Removed `google.golang.org/api` and `github.com/tanaikech/go-getfilelist` in favor of a lightweight pure standard library (`net/http` + `encoding/json`) Google Drive v3 client.
+  2. **Supply-Chain Security & Smaller Binaries**: Permanently eliminated indirect `google.golang.org/grpc`, `go.opentelemetry.io/otel`, and `golang.org/x/crypto` dependencies and their associated CVEs while significantly reducing binary size.
+  3. **Proxy + API Key Fix**: Fixed a bug where combining `--proxy` with an API key silently dropped the API key on Drive API metadata and folder-listing requests.
+  4. **MCP Server Stability**: Replaced `os.Exit(1)` calls on folder-listing API errors with standard Go error returns so MCP server mode handles failures gracefully without crashing.
+
 - **v3.4.0 (June 01, 2026)**
   1. **Enterprise Proxy & Network Resilience**: Introduced `--proxy` (`-p`), `--retry`, and `--retry-delay` with exponential backoff for flawless execution behind firewalls and unstable connections.
   2. **Docker & CI Compatibility**: Completely resolved `syscall.Stdin` hanging issues in headless/non-interactive environments.
