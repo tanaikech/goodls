@@ -1,7 +1,7 @@
 package main
 
 import (
-	"goodls/internal/goodls"
+	"github.com/tanaikech/goodls/v3/internal/goodls"
 	"os"
 )
 

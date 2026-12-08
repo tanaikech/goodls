@@ -12,11 +12,46 @@ import (
 var driveAPIBaseURL = "https://www.googleapis.com/drive/v3"
 
 const (
-	driveFileInfFields    = "createdTime,id,md5Checksum,mimeType,modifiedTime,name,owners,parents,shared,size,webContentLink,webViewLink"
-	driveFolderMetaFields = "createdTime,id,mimeType,modifiedTime,name,owners,parents,shared,webContentLink,webViewLink,driveId"
-	driveFolderListFields = "files(id,mimeType,name,parents,size),nextPageToken"
-	driveListDefFields    = "files(createdTime,description,id,mimeType,modifiedTime,name,owners,parents,permissions,shared,size,webContentLink,webViewLink),nextPageToken"
+	driveResourceKeysHeader = "X-Goog-Drive-Resource-Keys"
+
+	driveFileInfFields    = "createdTime,id,md5Checksum,mimeType,modifiedTime,name,owners,parents,resourceKey,shared,size,webContentLink,webViewLink"
+	driveFolderMetaFields = "createdTime,id,mimeType,modifiedTime,name,owners,parents,resourceKey,shared,webContentLink,webViewLink,driveId"
+	driveFolderListFields = "files(id,mimeType,name,parents,resourceKey,size),nextPageToken"
+	driveListDefFields    = "files(createdTime,description,id,mimeType,modifiedTime,name,owners,parents,permissions,resourceKey,shared,size,webContentLink,webViewLink),nextPageToken"
 )
+
+// setResourceKeyHeader attaches the X-Goog-Drive-Resource-Keys header when both id and resourceKey are non-empty.
+func setResourceKeyHeader(req *http.Request, id, resourceKey string) {
+	if id != "" && resourceKey != "" {
+		req.Header.Set(driveResourceKeysHeader, id+"/"+resourceKey)
+	}
+}
+
+func escapeDriveQueryLiteral(s string) string {
+	return strings.ReplaceAll(s, "'", `\'`)
+}
+
+// buildMimeTypeQuery builds the Drive v3 query clause for filtering by MIME types,
+// supporting wildcard patterns ending in "/*" via `mimeType contains '<prefix>/'`.
+func buildMimeTypeQuery(mimeTypes []string) string {
+	var clauses []string
+	for _, raw := range mimeTypes {
+		e := strings.TrimSpace(raw)
+		if e == "" {
+			continue
+		}
+		if strings.HasSuffix(e, "/*") {
+			prefix := strings.TrimSuffix(e, "*")
+			clauses = append(clauses, "mimeType contains '"+escapeDriveQueryLiteral(prefix)+"'")
+		} else {
+			clauses = append(clauses, "mimeType='"+escapeDriveQueryLiteral(e)+"'")
+		}
+	}
+	if len(clauses) == 0 {
+		return ""
+	}
+	return " and (" + strings.Join(clauses, " or ") + ")"
+}
 
 // DriveFile represents a Google Drive v3 File resource.
 type DriveFile struct {
@@ -31,6 +66,7 @@ type DriveFile struct {
 	Owners         []*DriveUser       `json:"owners,omitempty"`
 	Parents        []string           `json:"parents,omitempty"`
 	Permissions    []*DrivePermission `json:"permissions,omitempty"`
+	ResourceKey    string             `json:"resourceKey,omitempty"`
 	Shared         bool               `json:"shared,omitempty"`
 	Size           int64              `json:"size,omitempty,string"`
 	WebContentLink string             `json:"webContentLink,omitempty"`
@@ -128,11 +164,12 @@ type folderTr struct {
 	Search string
 }
 
-func doDriveJSONGet(client *http.Client, reqURL string, dst any) error {
+func doDriveJSONGet(client *http.Client, reqURL, rkID, resourceKey string, dst any) error {
 	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 	if err != nil {
 		return err
 	}
+	setResourceKeyHeader(req, rkID, resourceKey)
 	res, err := client.Do(req)
 	if err != nil {
 		return err
@@ -159,7 +196,7 @@ func doDriveJSONGet(client *http.Client, reqURL string, dst any) error {
 }
 
 // getDriveFileInf retrieves metadata for a single Google Drive file or folder via Drive v3 REST API.
-func getDriveFileInf(client *http.Client, apiKey, fileID, fields string) (*DriveFile, error) {
+func getDriveFileInf(client *http.Client, apiKey, fileID, resourceKey, fields string) (*DriveFile, error) {
 	base := strings.TrimRight(driveAPIBaseURL, "/")
 	u, err := url.Parse(base + "/files/" + url.PathEscape(fileID))
 	if err != nil {
@@ -178,14 +215,14 @@ func getDriveFileInf(client *http.Client, apiKey, fileID, fields string) (*Drive
 	u.RawQuery = q.Encode()
 
 	var file DriveFile
-	if err := doDriveJSONGet(client, u.String(), &file); err != nil {
+	if err := doDriveJSONGet(client, u.String(), fileID, resourceKey, &file); err != nil {
 		return nil, err
 	}
 	return &file, nil
 }
 
 // listDriveFiles performs a single paginated Drive v3 files.list call.
-func listDriveFiles(client *http.Client, apiKey, driveID, pageToken, qStr, fields string) (*driveFileListResponse, error) {
+func listDriveFiles(client *http.Client, apiKey, driveID, pageToken, qStr, fields, rkID, resourceKey string) (*driveFileListResponse, error) {
 	base := strings.TrimRight(driveAPIBaseURL, "/")
 	u, err := url.Parse(base + "/files")
 	if err != nil {
@@ -215,18 +252,18 @@ func listDriveFiles(client *http.Client, apiKey, driveID, pageToken, qStr, field
 	u.RawQuery = q.Encode()
 
 	var resp driveFileListResponse
-	if err := doDriveJSONGet(client, u.String(), &resp); err != nil {
+	if err := doDriveJSONGet(client, u.String(), rkID, resourceKey, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
 }
 
 // listDriveFilesAll retrieves all pages for a Drive v3 files.list query.
-func listDriveFilesAll(client *http.Client, apiKey, driveID, qStr, fields string) ([]*DriveFile, error) {
+func listDriveFilesAll(client *http.Client, apiKey, driveID, qStr, fields, rkID, resourceKey string) ([]*DriveFile, error) {
 	var all []*DriveFile
 	nextPageToken := ""
 	for {
-		resp, err := listDriveFiles(client, apiKey, driveID, nextPageToken, qStr, fields)
+		resp, err := listDriveFiles(client, apiKey, driveID, nextPageToken, qStr, fields, rkID, resourceKey)
 		if err != nil {
 			return nil, err
 		}
@@ -246,9 +283,9 @@ func appendTreeID(parents []string, id string) []string {
 	return tree
 }
 
-func getAllFoldersRecursively(client *http.Client, apiKey, driveID, id string, parents []string, fls *folderTr) error {
+func getAllFoldersRecursively(client *http.Client, apiKey, driveID, id string, parents []string, fls *folderTr, rkID, resourceKey string) error {
 	q := "'" + id + "' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
-	files, err := listDriveFilesAll(client, apiKey, driveID, q, driveFolderListFields)
+	files, err := listDriveFilesAll(client, apiKey, driveID, q, driveFolderListFields, rkID, resourceKey)
 	if err != nil {
 		return err
 	}
@@ -268,7 +305,7 @@ func getAllFoldersRecursively(client *http.Client, apiKey, driveID, id string, p
 	if len(batch) > 0 {
 		fls.Temp = append(fls.Temp, batch)
 		for _, e := range batch {
-			if err := getAllFoldersRecursively(client, apiKey, driveID, e.ID, e.Tree, fls); err != nil {
+			if err := getAllFoldersRecursively(client, apiKey, driveID, e.ID, e.Tree, fls, rkID, resourceKey); err != nil {
 				return err
 			}
 		}
@@ -312,20 +349,23 @@ func (fr *folderTr) toFolderTree(searchFolderName string) *FolderTree {
 }
 
 // getDriveFileList retrieves the complete folder tree and file list under folderID via Drive v3 REST API.
-func getDriveFileList(client *http.Client, apiKey, folderID string, mimeTypes []string) (*FileListDl, error) {
-	searchFolder, err := getDriveFileInf(client, apiKey, folderID, driveFolderMetaFields)
+func getDriveFileList(client *http.Client, apiKey, folderID, resourceKey string, mimeTypes []string) (*FileListDl, error) {
+	searchFolder, err := getDriveFileInf(client, apiKey, folderID, resourceKey, driveFolderMetaFields)
 	if err != nil {
 		return nil, err
+	}
+	if resourceKey == "" && searchFolder.ResourceKey != "" {
+		resourceKey = searchFolder.ResourceKey
 	}
 
 	tr := &folderTr{Search: searchFolder.Id}
 	if searchFolder.Shared {
-		if err := getAllFoldersRecursively(client, apiKey, searchFolder.DriveId, searchFolder.Id, nil, tr); err != nil {
+		if err := getAllFoldersRecursively(client, apiKey, searchFolder.DriveId, searchFolder.Id, nil, tr, searchFolder.Id, resourceKey); err != nil {
 			return nil, err
 		}
 	} else {
 		q := "mimeType='application/vnd.google-apps.folder' and trashed=false"
-		allFolders, err := listDriveFilesAll(client, apiKey, searchFolder.DriveId, q, driveFolderListFields)
+		allFolders, err := listDriveFilesAll(client, apiKey, searchFolder.DriveId, q, driveFolderListFields, searchFolder.Id, resourceKey)
 		if err != nil {
 			return nil, err
 		}
@@ -333,17 +373,7 @@ func getDriveFileList(client *http.Client, apiKey, folderID string, mimeTypes []
 	}
 	ft := tr.toFolderTree(searchFolder.Name)
 
-	var mType string
-	if len(mimeTypes) > 0 {
-		for i, e := range mimeTypes {
-			if i == 0 {
-				mType = " and (mimeType='" + e + "'"
-				continue
-			}
-			mType += " or mimeType='" + e + "'"
-		}
-		mType += ")"
-	}
+	mType := buildMimeTypeQuery(mimeTypes)
 
 	result := &FileListDl{
 		SearchedFolder: searchFolder,
@@ -353,7 +383,7 @@ func getDriveFileList(client *http.Client, apiKey, folderID string, mimeTypes []
 	var totalFiles int64
 	for i, id := range ft.Folders {
 		q := "'" + id + "' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed=false" + mType
-		files, err := listDriveFilesAll(client, apiKey, searchFolder.DriveId, q, driveListDefFields)
+		files, err := listDriveFilesAll(client, apiKey, searchFolder.DriveId, q, driveListDefFields, searchFolder.Id, resourceKey)
 		if err != nil {
 			return nil, err
 		}

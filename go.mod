@@ -1,4 +1,4 @@
-module goodls
+module github.com/tanaikech/goodls/v3
 
 go 1.26.3
 

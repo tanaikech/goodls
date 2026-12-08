@@ -69,7 +69,7 @@ func handleMCPRequest(out *os.File, req MCPRequest) {
 			},
 			"serverInfo": map[string]any{
 				"name":    "goodls",
-				"version": "3.4.1",
+				"version": "3.5.0",
 			},
 		})
 	case "ping":
@@ -94,6 +94,7 @@ func handleMCPRequest(out *os.File, req MCPRequest) {
 							"proxy":      map[string]any{"type": "string", "description": "Optional HTTP/HTTPS proxy URL."},
 							"retry":      map[string]any{"type": "integer", "description": "Optional max retry attempts for downloads."},
 							"retryDelay": map[string]any{"type": "integer", "description": "Optional retry delay in seconds for exponential backoff."},
+							"zip":        map[string]any{"type": "boolean", "description": "Optional. Download folder as a single ZIP archive."},
 						},
 						"required": []string{"url"},
 					},
@@ -117,6 +118,7 @@ func handleMCPRequest(out *os.File, req MCPRequest) {
 				Proxy      string `json:"proxy"`
 				Retry      int    `json:"retry"`
 				RetryDelay int    `json:"retryDelay"`
+				Zip        bool   `json:"zip"`
 			} `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -134,14 +136,14 @@ func handleMCPRequest(out *os.File, req MCPRequest) {
 			retryDelay = 2
 		}
 
-		executeToolDownload(out, req.ID, params.Arguments.URL, params.Arguments.Conflict, params.Arguments.Directory, params.Arguments.APIKey, params.Arguments.Proxy, params.Arguments.Retry, retryDelay)
+		executeToolDownload(out, req.ID, params.Arguments.URL, params.Arguments.Conflict, params.Arguments.Directory, params.Arguments.APIKey, params.Arguments.Proxy, params.Arguments.Retry, retryDelay, params.Arguments.Zip)
 
 	default:
 		sendError(out, req.ID, -32601, "Method not found", fmt.Sprintf("Unsupported method: %s", req.Method))
 	}
 }
 
-func executeToolDownload(out *os.File, reqID any, url, conflict, directory, apiKey, proxy string, retry, retryDelay int) {
+func executeToolDownload(out *os.File, reqID any, url, conflict, directory, apiKey, proxy string, retry, retryDelay int, zipArchive bool) {
 	if directory == "" {
 		directory, _ = filepath.Abs(".")
 	} else {
@@ -182,6 +184,7 @@ func executeToolDownload(out *os.File, reqID any, url, conflict, directory, apiK
 		Proxy:            proxy,
 		Retry:            retry,
 		RetryDelay:       retryDelay,
+		Zip:              zipArchive,
 		ResultJSONs:      &[]string{},
 		mu:               &sync.Mutex{},
 	}

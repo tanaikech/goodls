@@ -67,7 +67,7 @@ The following builds are available:
 If you have Go installed (Go 1.26+ recommended), you can compile and install it globally in one command:
 
 ```bash
-$ go install github.com/tanaikech/goodls/cmd/goodls@latest
+$ go install github.com/tanaikech/goodls/v3/cmd/goodls@latest
 ```
 
 ---
@@ -132,7 +132,8 @@ $ goodls -u [Folder_URL] -key [API_Key] -c 10
 
 ### Folder Download Options:
 
-- `-m [mimeType]`: Filter downloads. E.g., `-m "application/pdf,image/png"` downloads _only_ PDFs and PNGs from the folder.
+- `-m [mimeType]`: Optional filter for folder downloads (supports wildcards). E.g., `-m "image/*,application/pdf"` downloads _only_ images and PDFs from the folder.
+- `--zip` / `-z`: Download the folder as a single `.zip` archive (e.g., `goodls -u [Folder_URL] -key [API_Key] --zip` or `-z -f custom.zip`).
 - `--conflict` / `-cf`: Conflict resolution strategy when a file already exists: `prompt`, `skip`, `overwrite`, `newer`, `rename`. (Defaults to `prompt` in terminal).
 - `--notcreatetopdirectory` / `-ntd`: Dump the folder's contents directly into your current working directory without wrapping them in the top-level folder name.
 - `--skiperror` / `-se`: If one file fails, ignore it and continue downloading the rest of the folder.
@@ -210,6 +211,7 @@ The server exposes the `download` tool, which takes the following parameters:
 - `apikey` (Optional): Required only if fetching a whole directory/folder.
 - `proxy` (Optional): HTTP/HTTPS proxy URL to route traffic.
 - `retry` (Optional): Number of automatic exponential backoff retries.
+- `zip` (Optional): Set to `true` to download a folder as a single `.zip` archive.
 
 ### Configuration Example
 
@@ -253,6 +255,13 @@ If you have any questions and commissions for me, feel free to tell me.
 <a name="updatehistory"></a>
 
 # Update History
+
+- **v3.5.0 (December 08, 2026)**
+  1. **Folder Download as ZIP (`--zip`, `-z`)**: Added optional `--zip` / `-z` flag (and MCP `zip` parameter) to download a Google Drive folder as a single `.zip` archive using Go's standard `archive/zip`, with conflict resolution, custom filename (`-f`), `--notcreatetopdirectory`, `--json` output, and atomic archive creation (#40).
+  2. **Resource Key Support (`resourcekey`)**: Added parsing of `resourcekey` query parameters from Google Drive URLs (folders, files, `open?id=...`, `uc?export=download`) and automatic `X-Goog-Drive-Resource-Keys` header / `resourcekey` query parameter propagation across Drive API v3 metadata, folder-listing, and download requests (#36).
+  3. **MIME Type Wildcard Filtering (`-m`)**: Added wildcard support for `-m` (e.g., `-m "image/*,application/pdf"`), emitting `mimeType contains '<prefix>/'` queries with safe single-quote escaping, and clarified CLI help text (#31).
+  4. **Direct `go install` Support**: Updated `go.mod` module path to `github.com/tanaikech/goodls/v3` so `go install github.com/tanaikech/goodls/v3/cmd/goodls@latest` works out of the box (#27).
+  5. **Raspberry Pi / ARMv6 Release Binary**: Added `linux/armv6` (`GOARM=6`) pre-compiled release binary (#37).
 
 - **v3.4.1 (December 08, 2026)**
   1. **Zero-SDK Drive v3 REST Client**: Removed `google.golang.org/api` and `github.com/tanaikech/go-getfilelist` in favor of a lightweight pure standard library (`net/http` + `encoding/json`) Google Drive v3 client.

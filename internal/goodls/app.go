@@ -48,6 +48,7 @@ type Para struct {
 	Kind                  string
 	Notcreatetopdirectory bool
 	OverWrite             bool
+	ResourceKey           string
 	Resumabledownload     string
 	SearchID              string
 	ShowFileInf           bool
@@ -58,6 +59,7 @@ type Para struct {
 	WorkDir               string
 	URLForLargeFile       string
 	Concurrency           int
+	Zip                   bool
 
 	ConflictStrategy string
 	ConflictResolved bool
@@ -294,6 +296,9 @@ func (p *Para) getURLFromHTML(html *http.Response) error {
 			}
 		})
 	}
+	if p.ResourceKey != "" && q.Get("resourcekey") == "" {
+		q.Set("resourcekey", p.ResourceKey)
+	}
 	req.URL.RawQuery = q.Encode()
 	p.URLForLargeFile = req.URL.String()
 	return nil
@@ -459,7 +464,18 @@ func (p *Para) downloadLargeFile() error {
 }
 
 // fetch : Fetch data from Google Drive with automatic exponential backoff retry support.
-func (p *Para) fetch(url string) (*http.Response, error) {
+func (p *Para) fetch(reqURL string) (*http.Response, error) {
+	rkID := ""
+	rk := ""
+	if p.APIKey != "" && p.ResourceKey != "" {
+		rkID = p.ID
+		rk = p.ResourceKey
+	}
+	return p.fetchWithResourceKey(reqURL, rkID, rk)
+}
+
+// fetchWithResourceKey : Fetch data from Google Drive with optional X-Goog-Drive-Resource-Keys header and retry support.
+func (p *Para) fetchWithResourceKey(reqURL, rkID, rk string) (*http.Response, error) {
 	var res *http.Response
 	var err error
 
@@ -469,14 +485,15 @@ func (p *Para) fetch(url string) (*http.Response, error) {
 	}
 
 	for i := 0; i <= maxRetries; i++ {
-		req, reqErr := http.NewRequest("GET", url, nil)
+		req, reqErr := http.NewRequest("GET", reqURL, nil)
 		if reqErr != nil {
 			return nil, reqErr
 		}
+		setResourceKeyHeader(req, rkID, rk)
 
 		if p.Verbose {
 			p.mu.Lock()
-			fmt.Fprintf(os.Stderr, "[Verbose] Fetching URL: %s (Attempt %d/%d)\n", url, i+1, maxRetries+1)
+			fmt.Fprintf(os.Stderr, "[Verbose] Fetching URL: %s (Attempt %d/%d)\n", reqURL, i+1, maxRetries+1)
 			p.mu.Unlock()
 		}
 
@@ -486,7 +503,7 @@ func (p *Para) fetch(url string) (*http.Response, error) {
 			if res.StatusCode == 429 || res.StatusCode >= 500 {
 				if p.Verbose {
 					p.mu.Lock()
-					fmt.Fprintf(os.Stderr, "[Verbose] HTTP %d received for %s\n", res.StatusCode, url)
+					fmt.Fprintf(os.Stderr, "[Verbose] HTTP %d received for %s\n", res.StatusCode, reqURL)
 					p.mu.Unlock()
 				}
 				res.Body.Close()
@@ -494,7 +511,7 @@ func (p *Para) fetch(url string) (*http.Response, error) {
 			} else {
 				if p.Verbose {
 					p.mu.Lock()
-					fmt.Fprintf(os.Stderr, "[Verbose] Success HTTP %d for %s\n", res.StatusCode, url)
+					fmt.Fprintf(os.Stderr, "[Verbose] Success HTTP %d for %s\n", res.StatusCode, reqURL)
 					p.mu.Unlock()
 				}
 				return res, nil
@@ -502,7 +519,7 @@ func (p *Para) fetch(url string) (*http.Response, error) {
 		} else {
 			if p.Verbose {
 				p.mu.Lock()
-				fmt.Fprintf(os.Stderr, "[Verbose] Error fetching %s: %v\n", url, err)
+				fmt.Fprintf(os.Stderr, "[Verbose] Error fetching %s: %v\n", reqURL, err)
 				p.mu.Unlock()
 			}
 		}
@@ -520,18 +537,37 @@ func (p *Para) fetch(url string) (*http.Response, error) {
 	return nil, err
 }
 
+func (p *Para) buildAnonymousDownloadURL() string {
+	u := anyurl + "&id=" + url.QueryEscape(p.ID)
+	if p.ResourceKey != "" {
+		u += "&resourcekey=" + url.QueryEscape(p.ResourceKey)
+	}
+	return u
+}
+
 // checkURL : Parse inputted URL.
 func (p *Para) checkURL(s string) error {
 	var err error
+	p.ResourceKey = ""
+	if parsedURL, parseErr := url.Parse(s); parseErr == nil {
+		q := parsedURL.Query()
+		if rk := q.Get("resourcekey"); rk != "" {
+			p.ResourceKey = rk
+		} else if rk := q.Get("resourceKey"); rk != "" {
+			p.ResourceKey = rk
+		}
+	}
+
 	r := regexp.MustCompile(`google\.com\/(\w.+)\/d\/(\w.+)\/`)
 	r2 := regexp.MustCompile(`drive.google.com\/uc\?(export\=\w+|id\=([\w\S]+))&(export\=\w+|id\=([\w\S]+))`)
+	openRegex := regexp.MustCompile(`drive\.google\.com\/open\?`)
 	colabRegex := regexp.MustCompile(`colab\.research\.google\.com\/drive\/([a-zA-Z0-9-_]+)`)
 
 	if colabRegex.MatchString(s) {
 		res := colabRegex.FindStringSubmatch(s)
 		p.Kind = "file"
 		p.ID = res[1]
-		p.URL = anyurl + "&id=" + p.ID
+		p.URL = p.buildAnonymousDownloadURL()
 
 		if p.APIKey != "" && p.ShowFileInf {
 			if err := p.showFileInf(); err != nil {
@@ -545,7 +581,7 @@ func (p *Para) checkURL(s string) error {
 		p.Kind = res[0][1]
 		p.ID = res[0][2]
 		if p.Kind == "file" {
-			p.URL = anyurl + "&id=" + p.ID
+			p.URL = p.buildAnonymousDownloadURL()
 		} else {
 			if p.Ext == "" {
 				p.Ext = "pdf"
@@ -561,16 +597,25 @@ func (p *Para) checkURL(s string) error {
 			}
 			if p.Kind == "presentation" {
 				p.URL = docutl + p.Kind + "/d/" + p.ID + "/export/" + p.Ext
+				if p.ResourceKey != "" {
+					p.URL += "?resourcekey=" + url.QueryEscape(p.ResourceKey)
+				}
 			} else {
 				p.URL = docutl + p.Kind + "/d/" + p.ID + "/export?format=" + p.Ext
+				if p.ResourceKey != "" {
+					p.URL += "&resourcekey=" + url.QueryEscape(p.ResourceKey)
+				}
 			}
 		}
 
 		if p.APIKey != "" && p.Kind == "file" {
-			p.URL = "https://www.googleapis.com/drive/v3/files/" + p.ID + "?alt=media&supportsAllDrives=true&key=" + p.APIKey
+			p.URL = strings.TrimRight(driveAPIBaseURL, "/") + "/files/" + p.ID + "?alt=media&supportsAllDrives=true&key=" + p.APIKey
 			dlfile, err := p.getFileInfFromP()
 			if err != nil {
 				return err
+			}
+			if p.ResourceKey == "" && dlfile.ResourceKey != "" {
+				p.ResourceKey = dlfile.ResourceKey
 			}
 			p.Filename = dlfile.Name
 			p.Size = dlfile.Size
@@ -590,7 +635,25 @@ func (p *Para) checkURL(s string) error {
 		q := u.Query()
 		p.Kind = "file"
 		p.ID = q["id"][0]
-		p.URL = anyurl + "&id=" + p.ID
+		p.URL = p.buildAnonymousDownloadURL()
+		if p.APIKey != "" && p.ShowFileInf {
+			if err := p.showFileInf(); err != nil {
+				return err
+			}
+			return nil
+		}
+	} else if openRegex.MatchString(s) {
+		u, err := url.Parse(s)
+		if err != nil {
+			return err
+		}
+		id := u.Query().Get("id")
+		if id == "" {
+			return errors.New("URL is wrong")
+		}
+		p.Kind = "file"
+		p.ID = id
+		p.URL = p.buildAnonymousDownloadURL()
 		if p.APIKey != "" && p.ShowFileInf {
 			if err := p.showFileInf(); err != nil {
 				return err
@@ -598,7 +661,7 @@ func (p *Para) checkURL(s string) error {
 			return nil
 		}
 	} else {
-		folder := regexp.MustCompile(`google\.com\/drive\/folders\/([a-zA-Z0-9-_]+)`)
+		folder := regexp.MustCompile(`google\.com\/drive\/(?:u\/\d+\/)?folders\/([a-zA-Z0-9-_]+)`)
 		if folder.MatchString(s) {
 			p.DlFolder = true
 			res := folder.FindAllStringSubmatch(s, -1)
@@ -720,6 +783,7 @@ func handler(c *cli.Context) error {
 			return nil
 		}(c.String("mimetype")),
 		Notcreatetopdirectory: c.Bool("notcreatetopdirectory"),
+		Zip:                   c.Bool("zip"),
 		Proxy:                 c.String("proxy"),
 		Verbose:               c.Bool("verbose"),
 		Retry:                 c.Int("retry"),
@@ -840,7 +904,7 @@ func createHelp() *cli.App {
 		Name:    appname,
 		Authors: []*cli.Author{{Name: "tanaike [ https://github.com/tanaikech/" + appname + " ] ", Email: "tanaike@hotmail.com"}},
 		Usage:   "Download shared files on Google Drive.",
-		Version: "3.4.1",
+		Version: "3.5.0",
 		Commands: []*cli.Command{
 			{
 				Name:  "mcp",
@@ -870,7 +934,7 @@ func createHelp() *cli.App {
 			&cli.StringFlag{
 				Name:    "mimetype",
 				Aliases: []string{"m"},
-				Usage:   "mimeType (You can retrieve only files with the specific mimeType, when files are downloaded from a folder.) ex. '-m \"mimeType1,mimeType2\"'",
+				Usage:   "Optional MIME type filter when downloading files from a folder. Supports wildcards (e.g. '-m \"image/*,application/pdf\"').",
 			},
 			&cli.StringFlag{
 				Name:    "conflict",
@@ -922,6 +986,11 @@ func createHelp() *cli.App {
 				Name:    "notcreatetopdirectory",
 				Aliases: []string{"ntd"},
 				Usage:   "When this option is NOT used (default situation), when a folder including subfolders is downloaded, the top folder which is downloaded is created as the top directory under the working directory.",
+			},
+			&cli.BoolFlag{
+				Name:    "zip",
+				Aliases: []string{"z"},
+				Usage:   "Download folder as a single ZIP archive (for folder downloads).",
 			},
 			&cli.BoolFlag{
 				Name:    "skiperror",

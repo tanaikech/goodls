@@ -1,10 +1,12 @@
 package goodls
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -16,10 +18,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-const (
-	driveAPI = "https://www.googleapis.com/drive/v3/files"
-)
-
 // mime2ext : Convert mimeType to extension directly from map (O(1)).
 func mime2ext(mime string) string {
 	return mimeVsEx[mime]
@@ -27,7 +25,7 @@ func mime2ext(mime string) string {
 
 // downloadFileByAPIKey : Download file using API key.
 func (p *Para) downloadFileByAPIKey(file *DriveFile) error {
-	u, err := url.Parse(driveAPI)
+	u, err := url.Parse(strings.TrimRight(driveAPIBaseURL, "/") + "/files")
 	if err != nil {
 		return err
 	}
@@ -60,7 +58,16 @@ func (p *Para) downloadFileByAPIKey(file *DriveFile) error {
 	p.Client = p.getHTTPClient()
 	p.Client.Timeout = time.Duration(timeOut) * time.Second
 
-	res, err := p.fetch(u.String())
+	rkID := file.Id
+	rk := file.ResourceKey
+	if rk == "" && p.ResourceKey != "" {
+		rk = p.ResourceKey
+		if p.SearchID != "" {
+			rkID = p.SearchID
+		}
+	}
+
+	res, err := p.fetchWithResourceKey(u.String(), rkID, rk)
 	if err != nil {
 		return err
 	}
@@ -139,8 +146,174 @@ func (p *Para) makeDirByCondition(dir string) error {
 	return p.makeDir(dir)
 }
 
+// sanitizeZipFilename builds a safe .zip filename from a user-provided filename or folder name.
+func sanitizeZipFilename(name string) string {
+	s := strings.TrimSpace(name)
+	s = strings.ReplaceAll(s, "/", "_")
+	s = strings.ReplaceAll(s, "\\", "_")
+	if s == "" || s == "." || s == ".." {
+		s = "download"
+	}
+	if !strings.HasSuffix(strings.ToLower(s), ".zip") {
+		s += ".zip"
+	}
+	return s
+}
+
+// createZipFromDir packs all files and directories under srcDir into a zip archive at destPath atomically.
+func createZipFromDir(srcDir, destPath string) error {
+	tmpZip, err := os.CreateTemp(filepath.Dir(destPath), ".goodls-zip-archive-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpZipPath := tmpZip.Name()
+	defer func() {
+		if tmpZipPath != "" {
+			os.Remove(tmpZipPath)
+		}
+	}()
+
+	zw := zip.NewWriter(tmpZip)
+	walkErr := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == srcDir {
+			return nil
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		zipRel := filepath.ToSlash(rel)
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			hdr.Name = zipRel + "/"
+			hdr.Method = zip.Store
+			_, err = zw.CreateHeader(hdr)
+			return err
+		}
+
+		hdr.Name = zipRel
+		hdr.Method = zip.Deflate
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(w, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	})
+	if walkErr != nil {
+		zw.Close()
+		tmpZip.Close()
+		return walkErr
+	}
+	if err := zw.Close(); err != nil {
+		tmpZip.Close()
+		return err
+	}
+	if err := tmpZip.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpZipPath, destPath); err != nil {
+		return err
+	}
+	tmpZipPath = ""
+	return nil
+}
+
+// initDownloadZip downloads a folder's contents into a temporary staging directory and packs them into a single ZIP archive.
+func (p *Para) initDownloadZip(fileList *FileListDl) error {
+	baseName := p.Filename
+	if strings.TrimSpace(baseName) == "" && fileList.SearchedFolder != nil {
+		baseName = fileList.SearchedFolder.Name
+	}
+	zipName := sanitizeZipFilename(baseName)
+	zipTargetPath := filepath.Join(p.WorkDir, zipName)
+
+	var remoteTime time.Time
+	if fileList.SearchedFolder != nil && fileList.SearchedFolder.ModifiedTime != "" {
+		if t, err := time.Parse(time.RFC3339, fileList.SearchedFolder.ModifiedTime); err == nil {
+			remoteTime = t
+		}
+	}
+
+	resolvedPath, action, err := p.resolveConflict(zipTargetPath, remoteTime)
+	if err != nil {
+		return err
+	}
+	if action == "skip" {
+		if !p.Disp && !p.MCPMode {
+			p.mu.Lock()
+			fmt.Fprintf(os.Stderr, "[*] Skipped: '%s' already exists.\n", filepath.Base(zipTargetPath))
+			p.mu.Unlock()
+		}
+		return nil
+	}
+
+	if err := os.MkdirAll(p.WorkDir, 0755); err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp(p.WorkDir, ".goodls-zip-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	stageP := p.Clone()
+	stageP.WorkDir = tmpDir
+	stageP.Zip = false
+	stageP.ConflictStrategy = "overwrite"
+	stageP.JSONOutput = true
+	stageP.ResultJSONs = &[]string{}
+
+	if err := stageP.initDownload(fileList); err != nil {
+		return err
+	}
+
+	if err := createZipFromDir(tmpDir, resolvedPath); err != nil {
+		return err
+	}
+
+	stat, err := os.Stat(resolvedPath)
+	if err != nil {
+		return err
+	}
+
+	resJSON := fmt.Sprintf("{\"Filename\": %q, \"Type\": \"zip\", \"MimeType\": \"application/zip\", \"FileSize\": %d}", filepath.Base(resolvedPath), stat.Size())
+	p.mu.Lock()
+	if p.ResultJSONs != nil {
+		*p.ResultJSONs = append(*p.ResultJSONs, resJSON)
+	}
+	if p.Disp && !p.MCPMode && !p.JSONOutput {
+		fmt.Println(resJSON)
+	}
+	p.mu.Unlock()
+
+	return nil
+}
+
 // initDownload : Download files concurrently by Drive API using API key.
 func (p *Para) initDownload(fileList *FileListDl) error {
+	if p.Zip {
+		return p.initDownloadZip(fileList)
+	}
 	if !p.Disp && !p.MCPMode {
 		fmt.Fprintf(os.Stderr, "Download files from a folder '%s'.\n", fileList.SearchedFolder.Name)
 		fmt.Fprintf(os.Stderr, "There are %d files and %d folders in the folder.\n", fileList.TotalNumberOfFiles, fileList.TotalNumberOfFolders-1)
@@ -278,7 +451,7 @@ func (p *Para) dupChkFoldersFiles(fileList *FileListDl) {
 // getFilesFromFolder: This method is the main method for downloading all files in a shared folder.
 func (p *Para) getFilesFromFolder() error {
 	client := p.getHTTPClient()
-	fileList, err := getDriveFileList(client, p.APIKey, p.SearchID, p.InputtedMimeType)
+	fileList, err := getDriveFileList(client, p.APIKey, p.SearchID, p.ResourceKey, p.InputtedMimeType)
 	if err != nil {
 		return err
 	}

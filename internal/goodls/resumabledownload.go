@@ -101,7 +101,7 @@ func getDownloadBytes(size string) (int64, error) {
 
 // resDownloadFileByAPIKey : Resumable download by API key.
 func (v *valResumableDownload) resDownloadFileByAPIKey() (*http.Response, error) {
-	u, err := url.Parse(driveAPI)
+	u, err := url.Parse(strings.TrimRight(driveAPIBaseURL, "/") + "/files")
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +138,11 @@ func (v *valResumableDownload) resDownloadFileByAPIKey() (*http.Response, error)
 			return nil, reqErr
 		}
 		req.Header.Set("Range", v.Range)
+		rk := v.DownloadFile.ResourceKey
+		if rk == "" {
+			rk = v.ResourceKey
+		}
+		setResourceKeyHeader(req, v.DownloadFile.Id, rk)
 
 		if v.Verbose {
 			v.mu.Lock()
@@ -188,7 +193,7 @@ func (v *valResumableDownload) resDownloadFileByAPIKey() (*http.Response, error)
 // getFileInf : Retrieve file infomation using Drive API.
 func (v *valResumableDownload) getFileInf() error {
 	client := v.Para.getHTTPClient()
-	res, err := getDriveFileInf(client, v.Para.APIKey, v.ID, driveFileInfFields)
+	res, err := getDriveFileInf(client, v.Para.APIKey, v.ID, v.Para.ResourceKey, driveFileInfFields)
 	if err != nil {
 		return err
 	}
