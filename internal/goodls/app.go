@@ -3,6 +3,7 @@ package goodls
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -411,7 +412,7 @@ func (p *Para) saveFile(res *http.Response) error {
 		return err
 	}
 
-	resJSON := fmt.Sprintf("{\"Filename\": \"%s\", \"Type\": \"%s\", \"MimeType\": \"%s\", \"FileSize\": %d}", p.Filename, p.Kind, p.ContentType, fileInfo.Size())
+	resJSON := fmt.Sprintf("{\"Filename\": %s, \"Type\": %s, \"MimeType\": %s, \"FileSize\": %d}", jsonString(p.Filename), jsonString(p.Kind), jsonString(p.ContentType), fileInfo.Size())
 	p.mu.Lock()
 	*p.ResultJSONs = append(*p.ResultJSONs, resJSON)
 	if p.Disp && !p.MCPMode && !p.JSONOutput {
@@ -420,6 +421,17 @@ func (p *Para) saveFile(res *http.Response) error {
 	p.mu.Unlock()
 
 	return nil
+}
+
+// jsonString : Quote s as a JSON string literal (without HTML escaping).
+func jsonString(s string) string {
+	var sb strings.Builder
+	enc := json.NewEncoder(&sb)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return `""`
+	}
+	return strings.TrimSuffix(sb.String(), "\n")
 }
 
 // getFilename : Retrieve filename from header.
