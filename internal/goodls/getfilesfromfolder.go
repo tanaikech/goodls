@@ -296,7 +296,7 @@ func (p *Para) initDownloadZip(fileList *FileListDl) error {
 		return err
 	}
 
-	resJSON := fmt.Sprintf("{\"Filename\": %q, \"Type\": \"zip\", \"MimeType\": \"application/zip\", \"FileSize\": %d}", filepath.Base(resolvedPath), stat.Size())
+	resJSON := fmt.Sprintf("{\"Filename\": %s, \"Type\": \"zip\", \"MimeType\": \"application/zip\", \"FileSize\": %d}", jsonString(filepath.Base(resolvedPath)), stat.Size())
 	p.mu.Lock()
 	if p.ResultJSONs != nil {
 		*p.ResultJSONs = append(*p.ResultJSONs, resJSON)
